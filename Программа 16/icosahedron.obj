@@ -1,0 +1,56 @@
+# Икосаэдр для лабораторной работы №12
+mtllib icosahedron.mtl
+o Icosahedron
+s off
+v 0.000000 -1.000000 -1.618034
+v 0.000000 -1.000000 1.618034
+v 0.000000 1.000000 -1.618034
+v 0.000000 1.000000 1.618034
+v -1.000000 -1.618034 0.000000
+v -1.000000 1.618034 0.000000
+v 1.000000 -1.618034 0.000000
+v 1.000000 1.618034 0.000000
+v -1.618034 0.000000 -1.000000
+v -1.618034 0.000000 1.000000
+v 1.618034 0.000000 -1.000000
+v 1.618034 0.000000 1.000000
+usemtl OceanBlue
+f 1 9 3
+usemtl WarmGold
+f 1 3 11
+usemtl OceanBlue
+f 1 7 5
+usemtl WarmGold
+f 1 5 9
+usemtl OceanBlue
+f 1 11 7
+usemtl WarmGold
+f 2 4 10
+usemtl OceanBlue
+f 2 12 4
+usemtl WarmGold
+f 2 5 7
+usemtl OceanBlue
+f 2 10 5
+usemtl WarmGold
+f 2 7 12
+usemtl OceanBlue
+f 3 6 8
+usemtl WarmGold
+f 3 9 6
+usemtl OceanBlue
+f 3 8 11
+usemtl WarmGold
+f 4 8 6
+usemtl OceanBlue
+f 4 6 10
+usemtl WarmGold
+f 4 12 8
+usemtl OceanBlue
+f 5 10 9
+usemtl WarmGold
+f 6 9 10
+usemtl OceanBlue
+f 7 11 12
+usemtl WarmGold
+f 8 12 11
