@@ -1,351 +1,268 @@
-#!/usr/bin/env python3
-# Лабораторная работа №10, вариант 8
-# Кривая Чайкина, поверхность Безье и уточнение сетки Ду — Сабина.
-# Python 3, стандартная библиотека (Tkinter).
-
+"""Интерактивное построение кривых и поверхностей, вариант 8."""
+import os
+import sys
 import tkinter as tk
-from tkinter import ttk, messagebox
-import math
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 
-Vec = tuple[float, float, float]
+import numpy as np
+from processing import bezier, chaikin, cube, demo_grid, doo_sabin
+from processing import grid_faces, obj_lines, save_obj
 
-def add(a, b): return (a[0]+b[0], a[1]+b[1], a[2]+b[2])
-def mul(a, k): return (a[0]*k, a[1]*k, a[2]*k)
-def avg(points):
-    n = len(points)
-    return tuple(sum(p[d] for p in points)/n for d in range(3))
+INK, GUIDE, TEAL = "#173653", "#bf501c", "#086876"
+BG, WHITE = "#edf2f6", "#ffffff"
+TABS = ("Кривая Чайкина", "Поверхность Безье", "Поверхность Ду-Сабина")
+HINTS = ("Одна точка x y на строку",
+         "Ряд сетки на строку. Точки x,y,z через пробел",
+         "v x y z — вершина, f 1 2 3 … — грань")
+STAGES = ("1. Точки граней", "2. Внутренние грани", "3. Полная сетка")
+SAMPLES = ("0 0\n2 5\n4 1\n6 6\n8 2\n10 4\n12 0",
+           "\n".join(" ".join(f"{x:g},{y:g},{z:g}" for x, y, z in row)
+                     for row in demo_grid()), "\n".join(obj_lines(*cube())))
 
-def chaikin(points, closed=False):
-    """Один шаг алгоритма Чайкина (углы 1/4 и 3/4)."""
-    if len(points) < 2:
-        return points[:]
-    result = []
-    count = len(points) if closed else len(points)-1
-    for i in range(count):
-        p, q = points[i], points[(i+1) % len(points)]
-        result.extend([add(mul(p, .75), mul(q, .25)),
-                       add(mul(p, .25), mul(q, .75))])
-    if not closed:
-        result = [points[0]] + result + [points[-1]]
-    return result
+# Для установки Tcl в каталоге с кириллицей в Windows.
+if sys.platform == "win32":
+    for key, name in (("TCL_LIBRARY", "tcl8.6"), ("TK_LIBRARY", "tk8.6")):
+        path = Path(sys.base_prefix) / "tcl" / name
+        if path.is_dir() and path.drive == Path.cwd().drive:
+            os.environ.setdefault(key, os.path.relpath(path))
 
-def bernstein(i, n, t):
-    return math.comb(n, i) * (t**i) * ((1-t)**(n-i))
 
-def bezier_surface(grid, steps=12):
-    """Сэмплирование поверхности Безье по прямоугольной сетке контрольных точек."""
-    m, n = len(grid), len(grid[0])
-    samples = []
-    for iu in range(steps+1):
-        u = iu/steps
-        row = []
-        bu = [bernstein(i, m-1, u) for i in range(m)]
-        for iv in range(steps+1):
-            v = iv/steps
-            bv = [bernstein(j, n-1, v) for j in range(n)]
-            p = [0.0, 0.0, 0.0]
-            for i in range(m):
-                for j in range(n):
-                    w = bu[i]*bv[j]
-                    for d in range(3):
-                        p[d] += w*grid[i][j][d]
-            row.append(tuple(p))
-        samples.append(row)
-    return samples
+def parse(text, mode):
+    rows = [s.split() for s in text.splitlines() if s.strip()]
+    try:
+        if mode == 0:
+            points = [[float(x), float(y), 0] for x, y in rows]
+            return np.array(points), []
+        if mode == 1:
+            grid = [[p.split(",") for p in row] for row in rows]
+            return np.array(grid, float), []
+        if any(row[0] not in ("v", "f") for row in rows):
+            raise ValueError
+        points = [row[1:] for row in rows if row[0] == "v"]
+        faces = [[int(i)-1 for i in row[1:]] for row in rows if row[0] == "f"]
+        return np.array(points, float), faces
+    except ValueError:
+        raise ValueError("Проверьте строки ввода. " + HINTS[mode]) from None
 
-def doo_sabin_once(vertices, faces):
-    """
-    Один шаг Ду—Сабина для ориентированной полигональной сетки.
-    Создаются грани исходных граней, рёбер и вершин.
-    Вход: список 3D вершин и список граней (индексы вершин).
-    """
-    corner = {}  # (face_index, local_corner) -> new point
-    for fi, face in enumerate(faces):
-        n = len(face)
-        if n < 3: continue
-        pts = [vertices[k] for k in face]
-        for i in range(n):
-            q = [0.0, 0.0, 0.0]
-            for j in range(n):
-                angle = 2*math.pi*(i-j)/n
-                w = (1 + 2*math.cos(angle) +
-                     (2*math.cos(2*angle) if n > 2 else 0)) / n
-                for d in range(3):
-                    q[d] += w*pts[j][d]
-            corner[(fi, i)] = tuple(q)
 
-    new_vertices = []
-    new_faces = []
-    index = {}
-    def add_point(key, point):
-        if key not in index:
-            index[key] = len(new_vertices)
-            new_vertices.append(point)
-        return index[key]
-
-    # Face faces: one inset polygon for every original face.
-    for fi, face in enumerate(faces):
-        ids = [add_point((fi, i), corner[(fi, i)]) for i in range(len(face))]
-        if len(ids) >= 3: new_faces.append(ids)
-
-    # Edge faces: a quad for each edge shared by two faces.
-    edge_uses = {}
-    for fi, face in enumerate(faces):
-        for i, a in enumerate(face):
-            b = face[(i+1) % len(face)]
-            key = tuple(sorted((a, b)))
-            edge_uses.setdefault(key, []).append((fi, i, (i+1) % len(face)))
-    for uses in edge_uses.values():
-        if len(uses) == 2:
-            f1, i1, j1 = uses[0]
-            f2, i2, j2 = uses[1]
-            ids = [index[(f1, i1)], index[(f1, j1)],
-                   index[(f2, j2)], index[(f2, i2)]]
-            new_faces.append(ids)
-
-    # Vertex faces: order incident corner points around each original vertex.
-    for vi, v in enumerate(vertices):
-        incident = []
-        for fi, face in enumerate(faces):
-            if vi in face:
-                local = face.index(vi)
-                p = corner[(fi, local)]
-                incident.append((math.atan2(p[1]-v[1], p[0]-v[0]), index[(fi, local)]))
-        if len(incident) >= 3:
-            incident.sort(key=lambda x: x[0])
-            ids = [x[1] for x in incident]
-            # Avoid degenerate duplicate indices.
-            if len(set(ids)) >= 3:
-                new_faces.append(ids)
-    return new_vertices, new_faces
-
-def parse_points(text):
-    pts = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"): continue
-        vals = [float(x) for x in line.replace(",", " ").split()]
-        if len(vals) == 2: vals.append(0.0)
-        if len(vals) != 3: raise ValueError("В каждой строке нужно указать x y или x y z.")
-        pts.append(tuple(vals))
-    return pts
-
-def project(p, width, height, scale=1.0):
-    # Простая изометрическая проекция.
-    x, y, z = p
-    sx = (x - 0.45*z) * scale
-    sy = (y - 0.35*z) * scale
-    return width/2 + sx, height/2 - sy
-
-class App(tk.Tk):
+class Application(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Лабораторная работа №10 — вариант 8")
-        self.geometry("1120x760")
-        self.minsize(850, 600)
-        self.mode = tk.StringVar(value="chaikin")
-        self.iterations = tk.IntVar(value=3)
-        self.show_control = tk.BooleanVar(value=True)
-        self.show_refined = tk.BooleanVar(value=True)
-        self.status = tk.StringVar(value="Выберите метод и нажмите «Построить».")
-
-        top = ttk.Frame(self, padding=8)
-        top.pack(fill="x")
-        ttk.Label(top, text="Метод:").pack(side="left")
-        for value, label in [("chaikin", "Кривая Чайкина"),
-                             ("bezier", "Поверхность Безье"),
-                             ("doo", "Ду — Сабин")]:
-            ttk.Radiobutton(top, text=label, variable=self.mode, value=value,
-                            command=self.load_example).pack(side="left", padx=8)
-        ttk.Label(top, text="Итерации / разбиения:").pack(side="left", padx=(18, 4))
-        ttk.Spinbox(top, from_=1, to=6, width=4, textvariable=self.iterations).pack(side="left")
-        ttk.Checkbutton(top, text="Исходные контрольные точки", variable=self.show_control,
-                        command=self.draw).pack(side="left", padx=12)
-        ttk.Checkbutton(top, text="Уточнённые точки", variable=self.show_refined,
-                        command=self.draw).pack(side="left")
-
-        body = ttk.Panedwindow(self, orient="horizontal")
-        body.pack(fill="both", expand=True, padx=8, pady=4)
-        left = ttk.Frame(body, padding=6)
-        right = ttk.Frame(body, padding=4)
-        body.add(left, weight=1); body.add(right, weight=3)
-        ttk.Label(left, text="Исходные данные", font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
-        ttk.Label(left, text="Кривая: по одной точке x y на строку.\n"
-                             "Безье: сетка 4×4 (16 точек), строки по y.\n"
-                             "Ду—Сабин: формат вершин и граней ниже.",
-                  justify="left", wraplength=300).pack(anchor="w", pady=5)
-        self.editor = tk.Text(left, width=38, height=25, font=("TkFixedFont", 10), undo=True)
-        self.editor.pack(fill="both", expand=True)
-        buttons = ttk.Frame(left); buttons.pack(fill="x", pady=6)
-        ttk.Button(buttons, text="Построить", command=self.build).pack(side="left")
-        ttk.Button(buttons, text="Вернуть пример", command=self.load_example).pack(side="left", padx=5)
-        ttk.Button(buttons, text="Очистить", command=lambda: self.canvas.delete("all")).pack(side="left")
-        self.canvas = tk.Canvas(right, bg="white", highlightthickness=1, highlightbackground="#aaa")
-        self.canvas.pack(fill="both", expand=True)
-        ttk.Label(self, textvariable=self.status, relief="sunken", anchor="w", padding=5).pack(fill="x")
-        self.load_example()
-
-    def load_example(self):
-        # При смене режима/загрузке примера не оставляем результат прошлого метода.
-        self.result = None
-        if hasattr(self, "canvas"):
-            self.canvas.delete("all")
-        mode = self.mode.get()
-        if mode == "chaikin":
-            data = "100 120\n180 330\n300 100\n430 320\n560 130\n680 300"
-            hint = "Пример: открытая ломаная из 6 точек."
-        elif mode == "bezier":
-            rows = []
-            for j in range(4):
-                rows.append("   ".join(f"{i*150} {j*130} {((i+j)%2)*100}" for i in range(4)))
-            data = "\n".join(rows)
-            hint = "Сетка 4×4: каждая строка — ряд из четырёх точек x y z."
-        else:
-            data = ("# Вершины: x y z (нумерация с 0)\n"
-                    "0 0 0\n160 0 0\n160 160 0\n0 160 0\n"
-                    "0 0 140\n160 0 140\n160 160 140\n0 160 140\n"
-                    "# Грани: индексы вершин по кругу\n"
-                    "0 3 2 1\n4 5 6 7\n0 1 5 4\n1 2 6 5\n2 3 7 6\n3 0 4 7")
-            hint = "Замкнутая полигональная сетка куба (6 четырёхугольных граней)."
-        self.editor.delete("1.0", "end"); self.editor.insert("1.0", data)
-        self.status.set(hint)
-        self.draw()
+        self.title("Лабораторная № 12 — Кривые и поверхности — Вариант 8")
+        self.geometry(f"1080x{min(680, self.winfo_screenheight()-90)}")
+        self.minsize(910, 555)
+        self.configure(bg=BG)
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure(".", font=("Segoe UI", -15), background=BG, foreground=INK)
+        style.configure("TButton", background=WHITE, padding=(10, 6))
+        style.configure("Strong.TButton", background=TEAL, foreground=WHITE)
+        style.map("Strong.TButton", background=[("active", "#064f5d")])
+        self.mode = None
+        self.level = tk.IntVar()
+        self.original = tk.BooleanVar(value=True)
+        self.refined = tk.BooleanVar(value=True)
+        self.texts = list(SAMPLES)
+        self.build()
+        self.select(0)
 
     def build(self):
+        top = ttk.Frame(self)
+        top.pack(fill="x", padx=12, pady=12)
+        self.tabs = []
+        for i, title in enumerate(TABS):
+            button = ttk.Button(top, text=title,
+                                command=lambda j=i: self.select(j))
+            button.pack(side="left", padx=(0, 6))
+            self.tabs.append(button)
+        ttk.Button(top, text="Сохранить OBJ…", command=self.export).pack(
+            side="right")
+        panel = ttk.Frame(self, width=350)
+        panel.pack(side="left", fill="y", padx=12, pady=(0, 12))
+        panel.pack_propagate(False)
+        controls = ttk.Frame(panel)
+        controls.pack(fill="x", pady=(5, 6))
+        self.label = ttk.Label(controls, font=("Segoe UI", -16, "bold"))
+        self.label.pack(side="left")
+        for delta, symbol in ((1, "+"), (-1, "−")):
+            ttk.Button(controls, text=symbol, width=3,
+                       command=lambda d=delta: self.step(d)).pack(side="right")
+            if delta == 1:
+                ttk.Label(controls, textvariable=self.level, width=5,
+                          anchor="center").pack(side="right")
+        self.stage = ttk.Combobox(panel, state="readonly", values=STAGES,
+                                  font=("Segoe UI", -15))
+        self.stage.bind("<<ComboboxSelected>>", self.calculate)
+        self.checks = ttk.Frame(panel)
+        self.checks.pack(fill="x", pady=6)
+        for name, flag, color in (("Исходные точки и рёбра", self.original, GUIDE),
+                                  ("Уточнённые точки", self.refined, TEAL)):
+            tk.Checkbutton(self.checks, text=name, variable=flag, bg=BG, fg=color,
+                           font=("Segoe UI", -15), activebackground=BG,
+                           command=self.draw).pack(anchor="w")
+        ttk.Label(panel, text="Контрольные вершины",
+                  font=("Segoe UI", -16, "bold")).pack(anchor="w", pady=(5, 0))
+        self.hint = ttk.Label(panel, font=("Segoe UI", -14))
+        self.hint.pack(anchor="w", pady=(0, 6))
+        row = ttk.Frame(panel)
+        row.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Button(row, text="Пример", command=self.example).pack(side="left")
+        ttk.Button(row, text="Построить", style="Strong.TButton",
+                   command=self.calculate).pack(side="right")
+        self.editor = tk.Text(panel, font=("Consolas", -15), wrap="none",
+                              padx=9, pady=7, fg=INK, relief="flat", undo=True)
+        for orient, side, fill in (("horizontal", "bottom", "x"),
+                                   ("vertical", "right", "y")):
+            action = getattr(self.editor, fill+"view")
+            bar = ttk.Scrollbar(panel, orient=orient, command=action)
+            bar.pack(side=side, fill=fill)
+            self.editor.configure(**{fill+"scrollcommand": bar.set})
+        self.editor.pack(fill="both", expand=True)
+        area = tk.Frame(self, bg=WHITE)
+        area.pack(fill="both", expand=True, padx=(0, 12), pady=(0, 12))
+        self.stats = tk.Label(area, bg=WHITE, fg=INK,
+                              font=("Segoe UI", -18, "bold"))
+        self.stats.pack(anchor="w", padx=16, pady=(12, 0))
+        self.info = tk.Label(area, bg=WHITE, fg=TEAL, font=("Segoe UI", -15))
+        self.info.pack(anchor="w", padx=16, pady=(0, 10), side="bottom")
+        self.canvas = tk.Canvas(area, bg=WHITE, highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Configure>", self.draw)
+        self.canvas.bind("<Button-1>", self.start)
+        self.canvas.bind("<B1-Motion>", self.rotate)
+
+    def select(self, mode):
+        if self.mode is not None:
+            self.texts[self.mode] = self.editor.get("1.0", "end-1c")
+        self.mode = mode
+        for i, tab in enumerate(self.tabs):
+            tab.configure(style="Strong.TButton" if i == mode else "TButton")
+        self.angle = np.array([(0., 90.), (23., 47.), (32., 25.)][mode])
+        self.stage.pack_forget()
+        if mode == 2:
+            self.stage.pack(before=self.checks, fill="x", pady=(6, 0))
+        self.stage.current(2)
+        self.hint.configure(text=HINTS[mode])
+        self.label.configure(
+            text="Разбиений по u и v" if mode == 1 else "Итерации")
+        self.level.set((2, 12, 1)[mode])
+        self.load(self.texts[mode])
+
+    def example(self):
+        self.load(SAMPLES[self.mode])
+
+    def load(self, text):
+        self.editor.delete("1.0", "end")
+        self.editor.insert("1.0", text)
+        self.editor.edit_reset()
+        self.calculate()
+
+    def step(self, delta):
+        value = self.level.get()+delta
+        if (0 if not self.mode else 1) <= value <= (9, 48, 4)[self.mode]:
+            self.level.set(value)
+            self.calculate()
+
+    def calculate(self, event=None):
+        n = self.level.get()
+        self.result = None
         try:
-            mode = self.mode.get()
-            iterations = max(1, min(6, int(self.iterations.get())))
-            if mode == "chaikin":
-                points = parse_points(self.editor.get("1.0", "end"))
-                if len(points) < 2: raise ValueError("Для кривой нужно не менее двух точек.")
-                levels = [points]
-                for _ in range(iterations): levels.append(chaikin(levels[-1]))
-                self.result = ("curve", levels)
-                self.status.set(f"Чайкин: {len(points)} исходных точек, {len(levels[-1])} точек после {iterations} итераций.")
-            elif mode == "bezier":
-                lines = [ln for ln in self.editor.get("1.0", "end").splitlines()
-                         if ln.strip() and not ln.strip().startswith("#")]
-                # В каждой строке записано несколько точек подряд.
-                # Для сетки 4x4 из 3D-точек: 12 чисел в строке (4 тройки).
-                # Для 2D-точек: 8 чисел в строке (4 пары).
-                raw_rows = []
-                for ln in lines:
-                    values = [float(x) for x in ln.replace(",", " ").split()]
-                    if not values:
-                        continue
-                    raw_rows.append(values)
-                if not raw_rows:
-                    raise ValueError("Введите контрольную сетку поверхности Безье.")
-                widths = {len(row) for row in raw_rows}
-                if len(widths) != 1:
-                    raise ValueError("Во всех строках сетки должно быть одинаковое число координат.")
-                width = len(raw_rows[0])
-                if width % 3 == 0:
-                    stride = 3
-                elif width % 2 == 0:
-                    stride = 2
-                else:
-                    raise ValueError("В строке должно быть 2 или 3 координаты на каждую точку.")
-                grid = []
-                for values in raw_rows:
-                    row = []
-                    for k in range(0, len(values), stride):
-                        xyz = values[k:k+stride]
-                        if stride == 2:
-                            xyz.append(0.0)
-                        row.append(tuple(xyz))
-                    grid.append(row)
-                if len(grid) < 2 or len({len(r) for r in grid}) != 1 or len(grid[0]) < 2:
-                    raise ValueError("Для поверхности Безье нужна прямоугольная сетка минимум 2×2.")
-                samples = bezier_surface(grid, steps=4*iterations+8)
-                self.result = ("surface", grid, samples)
-                self.status.set(f"Безье: сетка {len(grid)}×{len(grid[0])}, построено {(len(samples))**2} точек поверхности.")
+            p, faces = parse(self.editor.get("1.0", "end"), self.mode)
+            if not np.isfinite(p).all() or np.any(np.abs(p) > 1e12):
+                raise ValueError(
+                    "Нужны конечные координаты по модулю не более 10¹².")
+            if self.mode == 0:
+                q, mesh = chaikin(p, n), []
+                message = f"Звеньев исходной ломаной — {len(p)-1}"
+            elif self.mode == 1:
+                q, mesh = bezier(p, n)
+                faces = grid_faces(*p.shape[:2])
+                message = f"Сетка {len(p)} × {len(p[0])}     •     Шаг 1/{n}"
+                p = p.reshape(-1, 3)
             else:
-                lines = self.editor.get("1.0", "end").splitlines()
-                split = next((i for i, ln in enumerate(lines) if "Грани" in ln), None)
-                if split is None: raise ValueError("Добавьте строку-комментарий '# Грани', затем список граней.")
-                vertices = parse_points("\n".join(lines[:split]))
-                faces = []
-                for ln in lines[split+1:]:
-                    ln = ln.strip()
-                    if not ln or ln.startswith("#"): continue
-                    face = [int(x) for x in ln.replace(",", " ").split()]
-                    if len(face) < 3 or any(k < 0 or k >= len(vertices) for k in face):
-                        raise ValueError("Некорректная грань: проверьте индексы вершин.")
-                    faces.append(face)
-                if not faces: raise ValueError("Не задано ни одной грани.")
-                levels = [(vertices, faces)]
-                for _ in range(iterations):
-                    nv, nf = doo_sabin_once(*levels[-1])
-                    if not nf: raise ValueError("Не удалось выполнить уточнение сетки. Проверьте топологию.")
-                    levels.append((nv, nf))
-                self.result = ("doo", levels)
-                self.status.set(f"Ду—Сабин: {len(vertices)} исходных вершин, {len(faces)} граней; после уточнения — {len(levels[-1][0])} вершин, {len(levels[-1][1])} граней.")
+                previous = doo_sabin(p, faces, n-1)
+                q, mesh = doo_sabin(*previous)
+                stage = self.stage.current()
+                if event and stage == 0:
+                    self.refined.set(True)
+                mesh = mesh[:(0, len(previous[1]), len(mesh))[stage]]
+                xyz = "; ".join(f"{x:.4g}" for x in q[0])
+                message = f"Первая точка грани   ({xyz})"
+            self.base, self.result = (p, faces), (q, mesh)
+            count = f"Вершин — {len(q)}     •     "
+            count += (f"Граней — {len(mesh)}" if self.mode
+                      else f"Звеньев — {len(q)-1}")
+            self.stats.configure(text=count)
+            if self.mode:
+                message += "      •      Вращение мышью"
+            self.info.configure(text=message, wraplength=500)
+        except ValueError as error:
+            self.stats.configure(text="Проверьте исходные данные")
+            self.info.configure(text=str(error), wraplength=480)
+        self.draw()
+
+    def start(self, event):
+        self.anchor = np.array([event.x, event.y])
+
+    def rotate(self, event):
+        if self.mode:
+            self.angle += (np.array([event.x, event.y])-self.anchor)*0.45
+            self.start(event)
             self.draw()
-        except Exception as e:
-            messagebox.showerror("Ошибка входных данных", str(e))
 
-    def draw_polyline(self, pts, color, width=2, close=False):
-        if len(pts) < 2: return
-        coords = []
-        for p in pts:
-            x, y = project(p, max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height()), .75)
-            coords.extend((x, y))
-        if close: coords.extend(coords[:2])
-        self.canvas.create_line(*coords, fill=color, width=width, smooth=False)
-
-    def draw(self):
-        if not hasattr(self, "canvas"): return
-        self.canvas.delete("all")
-        if not hasattr(self, "result") or self.result is None:
+    def draw(self, event=None):
+        c = self.canvas
+        c.delete("all")
+        if self.result is None:
             return
-        w, h = max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height())
-        kind = self.result[0]
-        if kind == "curve":
-            levels = self.result[1]
-            self.draw_polyline(levels[0], "#888", 1)
-            if self.show_control.get():
-                for p in levels[0]:
-                    x,y=project(p,w,h,.75); self.canvas.create_oval(x-4,y-4,x+4,y+4,fill="#2563eb",outline="")
-            if self.show_refined.get():
-                self.draw_polyline(levels[-1], "#dc2626", 3)
-                for p in levels[-1][::max(1,len(levels[-1])//70)]:
-                    x,y=project(p,w,h,.75); self.canvas.create_oval(x-2,y-2,x+2,y+2,fill="#dc2626",outline="")
-            self.canvas.create_text(12,12,anchor="nw",text="Синий — исходные точки; красный — кривая Чайкина",fill="#333")
-        elif kind == "surface":
-            grid, samples = self.result[1], self.result[2]
-            # Контрольная сетка
-            if self.show_control.get():
-                for row in grid: self.draw_polyline(row, "#2563eb", 1)
-                for j in range(len(grid[0])):
-                    self.draw_polyline([row[j] for row in grid], "#2563eb", 1)
-                for row in grid:
-                    for p in row:
-                        x,y=project(p,w,h,.65); self.canvas.create_oval(x-3,y-3,x+3,y+3,fill="#2563eb",outline="")
-            if self.show_refined.get():
-                for row in samples: self.draw_polyline(row, "#dc2626", 1)
-                for j in range(len(samples[0])):
-                    self.draw_polyline([row[j] for row in samples], "#dc2626", 1)
-            self.canvas.create_text(12,12,anchor="nw",text="Синяя — контрольная сетка; красная — поверхность Безье",fill="#333")
-        else:
-            levels = self.result[1]
-            # Отображаем исходную и итоговую полигональные сетки.
-            if self.show_control.get(): self.draw_mesh(*levels[0], color="#2563eb")
-            if self.show_refined.get(): self.draw_mesh(*levels[-1], color="#dc2626")
-            self.canvas.create_text(12,12,anchor="nw",text="Синяя — исходная сетка; красная — уточнённая сетка Ду—Сабина",fill="#333")
+        (p, faces), (q, mesh) = self.base, self.result
+        a, b = np.radians(self.angle)
+        ca, cb, sa, sb = np.cos(a), np.cos(b), np.sin(a), np.sin(b)
+        matrix = [[ca, -sa*sb, sa*cb], [-sa, -ca*sb, ca*cb], [0, -cb, -sb]]
+        xyz = np.vstack((p, q)) @ matrix
+        xy = xyz[:, :2]
+        size = np.array([c.winfo_width(), c.winfo_height()])
+        scale = np.min(np.maximum(size-75, 1) /
+                       np.maximum(np.ptp(xy, axis=0), 1e-12))
+        xy[:] = size/2 + scale*(xy - (xy.min(0)+xy.max(0))/2)
+        old, new = xy[:len(p)], xy[len(p):]
+        if self.mode and mesh:
+            depths = xyz[len(p):, 2]
+            order = np.argsort([depths[f].mean() for f in mesh])[::-1]
+            i, j, k = np.array([(f[0], f[1], f[-1]) for f in mesh]).T
+            normals = np.cross(q[j]-q[i], q[k]-q[i])
+            norm = np.maximum(np.linalg.norm(normals, axis=1), 1e-30)
+            light = np.abs(normals @ np.array(matrix)[:, 2]) / norm
+            colors = (light[:, None]*[135, 106, 68] + [58, 129, 162]).astype(int)
+            for idx in order:
+                color = "#%02x%02x%02x" % tuple(colors[idx])
+                c.create_polygon(*new[mesh[idx]].ravel(), fill=color, outline=INK)
+        elif not self.mode:
+            c.create_line(*new.ravel(), fill=TEAL, width=3)
+        if self.original.get():
+            for f in faces or [list(range(len(p)))]:
+                ids = f+[f[0]] if faces else f
+                c.create_line(*old[ids].ravel(), fill=GUIDE, dash=(5, 4), width=1)
+        for active, points, r, color in ((self.refined, new, 3, TEAL),
+                                         (self.original, old, 5, GUIDE)):
+            if active.get():
+                for x, y in points:
+                    c.create_oval(x-r, y-r, x+r, y+r, fill=color, outline=WHITE)
 
-    def draw_mesh(self, vertices, faces, color):
-        seen = set()
-        for face in faces:
-            for i,a in enumerate(face):
-                b=face[(i+1)%len(face)]
-                key=tuple(sorted((a,b)))
-                if key in seen: continue
-                seen.add(key)
-                self.draw_polyline([vertices[a],vertices[b]], color, 1)
-        for p in vertices:
-            x,y=project(p,max(1,self.canvas.winfo_width()),max(1,self.canvas.winfo_height()),.75)
-            self.canvas.create_oval(x-2,y-2,x+2,y+2,fill=color,outline="")
+    def export(self):
+        self.calculate()
+        if self.result is None:
+            return
+        path = filedialog.asksaveasfilename(defaultextension=".obj",
+                                            filetypes=[("Wavefront OBJ", "*.obj")])
+        if path:
+            try:
+                save_obj(path, *self.result, curve=self.mode == 0)
+                self.info.configure(text=f"Записан файл {Path(path).name}")
+            except OSError as error:
+                messagebox.showerror("Ошибка записи", str(error))
+
 
 if __name__ == "__main__":
-    App().mainloop()
+    Application().mainloop()
